@@ -77,6 +77,13 @@ python3 test_fincheck.py   # 22用例回归
 
 设计立场：**确定性规则做守门，不确定性判断留给持牌专业人士**——AI 输出先过结构校验，越界即拦截，疑似越界即升级人工复核。
 
+## Commercial & Support
+
+- **Related skills on Agensi** — [`phm-mcp-server`](https://www.agensi.io/skills/phm-mcp-server) ($9 one-time) and [`MolCheck`](https://www.agensi.io/skills/phm-molcheck) ($14.9/mo): the deterministic checker family packaged as agent skills.
+- **Enterprise use** — additional financial rule families, deployment support, or a compliance-audit engagement: contact `14788045967@163.com`.
+
+This library itself remains MIT and free.
+
 ## License
 
 MIT
