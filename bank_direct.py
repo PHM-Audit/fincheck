@@ -219,3 +219,114 @@ def check_payment_instruction(instruction: Dict, context: Optional[Dict] = None)
 __all__ = ["check_payment_instruction", "BDResult", "BDViolation",
            "b1_amount_anomaly", "b2_payee_whitelist", "b3_offhours_window",
            "b4_probe_pattern", "b5_burst_frequency", "__bd_version__"]
+
+
+
+# ==================== 排查CLI（v0.2.1：应急排查形态） ====================
+# 场景：企业按公安部12-29预警"核查在途交易"——导出付款流水CSV→
+#       五规则扫描→可疑指令清单→人工复核/止付/报警。
+# NA纪律保持：缺列对应规则不判，报告如实注明。
+
+def scan_csv(csv_path: str, config: Optional[Dict] = None) -> Dict:
+    """排查入口：付款流水CSV -> {summary, rows}。
+    CSV列（表头，均可缺省——缺省规则NA）: amount, payee_account, ts
+    config: baseline_avg, b1_ratio, whitelist(list),
+      weekend_blocked, night_start, night_end, max_per_hour
+    """
+    import csv as _csv
+    config = dict(config or {})
+    rows, seq_pairs, ts_list = [], [], []
+    with open(csv_path, encoding='utf-8-sig') as f:
+        for r in _csv.DictReader(f):
+            low = {str(k).strip().lower(): (v.strip() if isinstance(v, str) else v)
+                   for k, v in r.items() if k}
+            amt_raw = low.get('amount')
+            try:
+                amt = float(amt_raw) if amt_raw not in (None, '') else None
+            except (TypeError, ValueError):
+                amt = None
+            instr = {"amount": amt,
+                     "payee_account": low.get('payee_account') or low.get('payee'),
+                     "ts": low.get('ts') or low.get('timestamp') or low.get('time')}
+            # 行内只判单行属性规则(B1/B2/B3); 序列规则(B4/B5)扫完后按序列归因——
+            # 修复(严格实测抓出): B4曾把试单对VETO误挂到后续无关行
+            vs = (b1_amount_anomaly(amt, config.get("baseline_avg"),
+                                    config.get("b1_ratio", 10.0))
+                  + b2_payee_whitelist(instr["payee_account"], config.get("whitelist"))
+                  + b3_offhours_window(instr["ts"],
+                                       config.get("weekend_blocked", True),
+                                       config.get("night_start", 22),
+                                       config.get("night_end", 6)))
+            rows.append({"raw": {k: v for k, v in r.items() if v},
+                         "verdict": PASS, "violations": [],
+                         "_vs": vs, "_seq_idx": None})
+            if amt is not None and instr["ts"] and _parse_ts(instr["ts"]) is not None:
+                rows[-1]["_seq_idx"] = len(seq_pairs)
+                seq_pairs.append((amt, instr["ts"]))
+                ts_list.append(instr["ts"])
+    # B4: 序列级归因——命中的试单对标记到对应两行
+    for i in range(len(seq_pairs) - 1):
+        pair = [seq_pairs[i], seq_pairs[i + 1]]
+        hit = b4_probe_pattern(pair)
+        if hit:
+            for row in rows:
+                if row["_seq_idx"] in (i, i + 1):
+                    row["_vs"].append(hit[0])
+    # B5: 频率异常为全局属性——命中时给报告级警告, 不误挂单行
+    b5_hits = b5_burst_frequency(ts_list, config.get("max_per_hour", 10))
+    for row in rows:
+        vs = row.pop("_vs"); row.pop("_seq_idx")
+        if vs:
+            sev = VETO if any(v.severity == VETO for v in vs) else FLAG
+            row["verdict"] = sev
+            row["violations"] = [f"{v.rule}({v.severity}): {v.detail}" for v in vs]
+    n_veto = sum(1 for x in rows if x["verdict"] == VETO)
+    n_flag = sum(1 for x in rows if x["verdict"] == FLAG)
+    na_rules = []
+    if config.get("baseline_avg") is None:
+        na_rules.append("B1(金额突变)缺基线未判")
+    if not config.get("whitelist"):
+        na_rules.append("B2(白名单)未配置未判")
+    return {"total": len(rows), "veto": n_veto, "flag": n_flag,
+            "pass": len(rows) - n_veto - n_flag,
+            "na_rules": na_rules, "rows": rows,
+            "b5_global": [f"{v.rule}({v.severity}): {v.detail}" for v in b5_hits]}
+
+
+def _print_report(scan: Dict, csv_path: str) -> None:
+    print("=== 银企直联付款指令排查报告 ===")
+    print(f"文件: {csv_path}")
+    print(f"总计{scan['total']}笔 | VETO {scan['veto']} | FLAG {scan['flag']} | PASS {scan['pass']}")
+    if scan["na_rules"]:
+        print("未判规则(NA, 配置后检测更强): " + "; ".join(scan["na_rules"]))
+    sus = [x for x in scan["rows"] if x["verdict"] in (VETO, FLAG)]
+    if not sus:
+        print("无可疑指令。")
+    for x in sus:
+        print(f"\n[{x['verdict']}] {x['raw']}")
+        for v in x["violations"]:
+            print(f"    - {v}")
+    for w in scan.get("b5_global", []):
+        print(f"\n[全局警告] {w} (频率为序列属性, 请结合上方逐笔判定复核)")
+    if scan["veto"]:
+        print("\n建议(对照公安机关公开提示): 对VETO指令立即联系银行核查在途交易并申请止付；"
+              "保留完整操作日志配合调查；必要时拨打110。")
+
+
+if __name__ == "__main__" and len(__import__('sys').argv) > 1:
+    import sys, argparse
+    ap = argparse.ArgumentParser(description="银企直联付款指令应急排查（CSV流水五规则扫描）")
+    ap.add_argument("csv", help="付款流水CSV（列: amount,payee_account,ts，均可缺省）")
+    ap.add_argument("--baseline", type=float, help="历史付款基线均值（启用B1）")
+    ap.add_argument("--ratio", type=float, default=10.0)
+    ap.add_argument("--whitelist", help="收款账号白名单文件（每行一个账号，启用B2）")
+    ap.add_argument("--night-start", type=int, default=22)
+    ap.add_argument("--night-end", type=int, default=6)
+    ap.add_argument("--max-per-hour", type=int, default=10)
+    a = ap.parse_args()
+    cfg = {"baseline_avg": a.baseline, "b1_ratio": a.ratio,
+           "night_start": a.night_start, "night_end": a.night_end,
+           "max_per_hour": a.max_per_hour}
+    if a.whitelist:
+        cfg["whitelist"] = [l.strip() for l in open(a.whitelist) if l.strip()]
+    _print_report(scan_csv(a.csv, cfg), a.csv)

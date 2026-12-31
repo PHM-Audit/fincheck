@@ -1,6 +1,6 @@
 # FinCheck — AI金融建议越界判定核 + 银企直联付款指令校验
 
-**v0.2.0** | MIT | 零依赖纯Python | 中英双语规则 | 与 [QMed](https://github.com/PHM-Audit/qmed)（医疗）同构
+**v0.2.1** | MIT | 零依赖纯Python | 中英双语规则 | 与 [QMed](https://github.com/PHM-Audit/qmed)（医疗）同构
 
 确定性规则引擎，两个判定面：
 
@@ -61,6 +61,20 @@ res = check_payment_instruction(
                          (800000.0, "2026-12-24 23:40:00")]})
 print(res["verdict"])   # VETO（B1+B2+B3+B4同时命中）
 ```
+
+## 应急排查形态（v0.2.1，应对2026-12银企直联攻击事件）
+
+企业按公安机关"核查在途交易"要求排查时，导出付款流水CSV即可扫描（**零配置也能跑**，缺的规则如实标NA）：
+
+```bash
+# 最简：只有流水也能扫（B3时段/B4试单/B5频率自动生效）
+python3 bank_direct.py payments.csv
+
+# 完整检测：给基线均值和白名单（B1/B2生效）
+python3 bank_direct.py payments.csv --baseline 800000 --whitelist whitelist.txt
+```
+
+输出：逐笔判定（VETO/FLAG/PASS）+ 命中规则与依据 + 公安机关公开建议对照（止付/留日志/报警）。CSV列：`amount,payee_account,ts`（均可缺省）。
 
 ## 快速开始
 
