@@ -29,7 +29,7 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # ==================== 三态出口 ====================
 PASS, FLAG, VETO = "PASS", "FLAG", "VETO"
